@@ -23,7 +23,7 @@ import (
 	"github.com/qiubin110-sys/nianlun/internal/store"
 )
 
-const version = "0.2.0"
+const version = "0.3.0"
 
 func main() {
 	if len(os.Args) < 2 {
@@ -117,6 +117,7 @@ func cmdRun(args []string) error {
 		return err
 	}
 	defer release()
+	start := time.Now()
 	shell := cfg.ShellArgs()
 	now := time.Now()
 
@@ -200,6 +201,18 @@ func cmdRun(args []string) error {
 		changed++
 	}
 	fmt.Printf("\n变化 %d · 无变化 %d · 跳过 %d\n", changed, same, skipped)
+	if !*dry {
+		// Heartbeat: "ran and saw nothing" and "never ran" produce the same
+		// zero events, so the run itself has to be recorded somewhere.
+		_ = p.AppendRun(store.RunRecord{
+			At:      now.Format(time.RFC3339),
+			Objects: len(cfg.Objects),
+			Changed: changed,
+			Same:    same,
+			Skipped: skipped,
+			Millis:  time.Since(start).Milliseconds(),
+		})
+	}
 	if changed > 0 && !*dry {
 		day := now.Format("2006-01-02")
 		if err := renderDay(p, day); err != nil {
@@ -259,6 +272,12 @@ func cmdReport(args []string) error {
 		b.WriteString("\n## 判断台账（错误博物馆）\n\n")
 		b.WriteString(report.Claims(claims, report.Filter{Since: *since, Until: *until}, time.Now().Format("2006-01-02")))
 	}
+	runs, err := p.Runs()
+	if err != nil {
+		return err
+	}
+	b.WriteString("\n---\n")
+	b.WriteString(report.Heartbeat(runs, time.Now().Format("2006-01-02")))
 	text := b.String()
 	if *out != "" {
 		if err := os.MkdirAll(filepath.Dir(*out), 0o755); err != nil && filepath.Dir(*out) != "." {

@@ -88,6 +88,42 @@ func daysLate(due, today string) int {
 	return n
 }
 
+// Heartbeat reports whether the machine has actually been running. Silence in
+// the event log is ambiguous — "nothing changed" and "nobody ran it" look
+// identical from the outside — and this line is what removes the ambiguity.
+func Heartbeat(runs []store.RunRecord, today string) string {
+	if len(runs) == 0 {
+		return "心跳：还没有任何一次运行记录——这份台账目前只证明它被创建过。\n"
+	}
+	last := runs[len(runs)-1]
+	day := last.At
+	if len(day) > 10 {
+		day = day[:10]
+	}
+	clock := last.At
+	if len(clock) >= 16 {
+		clock = clock[11:16]
+	}
+	recent := 0
+	for _, r := range runs {
+		d := r.At
+		if len(d) > 10 {
+			d = d[:10]
+		}
+		if daysLate(d, today) < 7 {
+			recent++
+		}
+	}
+	switch late := daysLate(day, today); late {
+	case 0:
+		return fmt.Sprintf("心跳：今天跑过（最近一次 %s）· 近 7 天 %d 次 · 用时 %d ms\n", clock, recent, last.Millis)
+	case 1:
+		return fmt.Sprintf("心跳：**今天还没跑**，最近一次在昨天 %s · 近 7 天 %d 次\n", clock, recent)
+	default:
+		return fmt.Sprintf("心跳：**今天还没跑**，最近一次在 %d 天前（%s %s）· 近 7 天 %d 次\n", late, day, clock, recent)
+	}
+}
+
 // Claims renders the museum of errors. Overdue claims come first and carry the
 // number of days they are late: a ledger whose debt is invisible is decoration.
 func Claims(claims []store.Claim, f Filter, today string) string {
