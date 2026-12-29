@@ -61,6 +61,7 @@ func usage() {
 用法:
   nianlun run     [--root DIR] [--only NAME] [--dry]
   nianlun report  [--root DIR] [--object NAME] [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--claims] [--out FILE]
+  nianlun render  [--root DIR] [--date YYYY-MM-DD]
   nianlun claim   [--root DIR] --text "我的判断" [--expect "可观察的预期"] [--due YYYY-MM-DD]
   nianlun judge   [--root DIR] --index N --verdict right|wrong|unclear [--note "为什么"]
 
@@ -154,6 +155,9 @@ func cmdRun(args []string) error {
 		if prev == "" {
 			kind = "first"
 			oneLine = fmt.Sprintf("首次观察，%d 行", strings.Count(snap, "\n")+1)
+			if o.Note != "" {
+				oneLine += "｜" + o.Note
+			}
 		} else {
 			prevText, _ := p.ReadSnapshot(lastSnapshot(p, o.Name))
 			d := diff.Lines(store.Normalise(prevText), snap)
@@ -182,19 +186,17 @@ func cmdRun(args []string) error {
 		if err := p.SaveHash(o.Name, h); err != nil {
 			return fmt.Errorf("写哈希 %s: %w", o.Name, err)
 		}
-		day := p.JournalDay(now)
-		if err := journal.Ensure(day, now); err != nil {
-			return err
-		}
-		if kind == "first" && o.Note != "" {
-			_ = journal.Header(day, o.Name, o.Note, now)
-		}
-		_ = journal.Append(day, journal.SecSaw,
-			fmt.Sprintf("- `%s` %s（证据 `data/%s`）", o.Name, oneLine, rel))
 		fmt.Printf("+ %-22s %s\n", o.Name, oneLine)
 		changed++
 	}
 	fmt.Printf("\n变化 %d · 无变化 %d · 跳过 %d\n", changed, same, skipped)
+	if changed > 0 && !*dry {
+		day := now.Format("2006-01-02")
+		if err := renderDay(p, day); err != nil {
+			return fmt.Errorf("重建日文件 %s: %w", day, err)
+		}
+		fmt.Println("已重建视图", filepath.ToSlash(p.JournalDay(now)))
+	}
 	return nil
 }
 
@@ -260,7 +262,7 @@ func cmdReport(args []string) error {
 
 // cmdRender rebuilds day files from events.jsonl. This is the proof that the
 // markdown is a view and the log is the truth: delete journal/, run this, and
-// the "看到什么" sections come back byte-identical in shape.
+// the "看到什么" sections come back in the same shape.
 func cmdRender(args []string) error {
 	fs := flag.NewFlagSet("render", flag.ContinueOnError)
 	root := fs.String("root", ".", "工作根目录")
@@ -273,49 +275,76 @@ func cmdRender(args []string) error {
 	if err != nil {
 		return err
 	}
-	byDay := map[string][]store.Event{}
+	days := map[string]bool{}
 	for _, ev := range events {
-		d := ev.At
-		if len(d) > 10 {
-			d = d[:10]
+		if len(ev.At) >= 10 {
+			days[ev.At[:10]] = true
 		}
-		byDay[d] = append(byDay[d], ev)
 	}
 	if *date != "" {
-		if _, ok := byDay[*date]; !ok {
+		if !days[*date] {
 			return fmt.Errorf("%s 没有任何事件", *date)
 		}
-		only := map[string][]store.Event{*date: byDay[*date]}
-		byDay = only
+		days = map[string]bool{*date: true}
 	}
-	days := make([]string, 0, len(byDay))
-	for d := range byDay {
-		days = append(days, d)
+	list := make([]string, 0, len(days))
+	for d := range days {
+		list = append(list, d)
 	}
-	sort.Strings(days)
-	for _, d := range days {
+	sort.Strings(list)
+	for _, d := range list {
 		t, err := time.ParseInLocation("2006-01-02", d, time.Local)
 		if err != nil {
 			return err
 		}
-		var saw []string
-		for _, ev := range byDay[d] {
-			mark := "  "
-			if ev.Kind == "first" {
-				mark = "＋"
-			}
-			clock := ""
-			if len(ev.At) >= 16 {
-				clock = ev.At[11:16]
-			}
-			saw = append(saw, fmt.Sprintf("- %s %s `%s` %s", mark, clock, ev.Object, ev.OneLine))
-		}
-		if err := journal.Render(p.JournalDay(t), t, saw); err != nil {
+		if err := renderDay(p, d); err != nil {
 			return err
 		}
 		fmt.Println("重建", filepath.ToSlash(p.JournalDay(t)))
 	}
 	return nil
+}
+
+// renderDay rewrites one day file from the events of that day. Only the
+// "看到什么" list is machine-written; everything a person typed into the other
+// sections survives (journal.Render guarantees that).
+func renderDay(p store.Paths, day string) error {
+	events, err := p.Events()
+	if err != nil {
+		return err
+	}
+	var same []store.Event
+	for _, ev := range events {
+		if strings.HasPrefix(ev.At, day) {
+			same = append(same, ev)
+		}
+	}
+	if len(same) == 0 {
+		return nil
+	}
+	t, err := time.ParseInLocation("2006-01-02", day, time.Local)
+	if err != nil {
+		return err
+	}
+	return journal.Render(p.JournalDay(t), t, sawLines(same))
+}
+
+// sawLines turns events into the one-line list that opens a day file. One
+// format, one place, so a run and a rebuild can never disagree.
+func sawLines(events []store.Event) []string {
+	out := make([]string, 0, len(events))
+	for _, ev := range events {
+		mark := "  "
+		if ev.Kind == "first" {
+			mark = "＋"
+		}
+		clock := ""
+		if len(ev.At) >= 16 {
+			clock = ev.At[11:16]
+		}
+		out = append(out, fmt.Sprintf("- %s %s `%s` %s（证据 `data/%s`）", mark, clock, ev.Object, ev.OneLine, ev.Snapshot))
+	}
+	return out
 }
 
 func cmdClaim(args []string) error {
@@ -344,14 +373,10 @@ func cmdClaim(args []string) error {
 	if err := p.AppendClaim(c); err != nil {
 		return err
 	}
-	day := p.JournalDay(now)
-	if err := journal.Ensure(day, now); err != nil {
-		return err
-	}
-	_ = journal.Append(day, journal.SecJudge, "- "+c.Text)
-	if c.Expect != "" {
-		_ = journal.Append(day, journal.SecExpect, "- "+c.Expect+"（截止 "+c.Due+"）")
-	}
+	// Deliberately not written into the day file: the ledger is the truth, and
+	// the day file is a view of observations, not of judgements. Judgements are
+	// read with `report --claims`. Writing them into two places would let the
+	// view drift away from the ledger after a `judge`.
 	fmt.Println("已记录判断：", c.Text)
 	return nil
 }
