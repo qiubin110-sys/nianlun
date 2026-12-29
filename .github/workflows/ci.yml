@@ -31,4 +31,4 @@ jobs:
 
       - name: smoke
         shell: bash
-        run: ./nianlun* version
+        run: ./nianlun${{ runner.os == 'Windows' && '.exe' || '' }} version
