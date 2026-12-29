@@ -1,0 +1,397 @@
+// nianlun records how slowly changing things change, one line a day, with the
+// evidence kept beside the sentence. See README.md for the doctrine; this file
+// is only plumbing.
+package main
+
+import (
+	"context"
+	"flag"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/qiubin110-sys/nianlun/internal/config"
+	"github.com/qiubin110-sys/nianlun/internal/diff"
+	"github.com/qiubin110-sys/nianlun/internal/journal"
+	"github.com/qiubin110-sys/nianlun/internal/report"
+	"github.com/qiubin110-sys/nianlun/internal/runner"
+	"github.com/qiubin110-sys/nianlun/internal/store"
+)
+
+const version = "0.1.0"
+
+func main() {
+	if len(os.Args) < 2 {
+		usage()
+		os.Exit(2)
+	}
+	var err error
+	switch os.Args[1] {
+	case "run":
+		err = cmdRun(os.Args[2:])
+	case "report":
+		err = cmdReport(os.Args[2:])
+	case "render":
+		err = cmdRender(os.Args[2:])
+	case "claim":
+		err = cmdClaim(os.Args[2:])
+	case "judge":
+		err = cmdJudge(os.Args[2:])
+	case "version", "-v", "--version":
+		fmt.Println("nianlun", version)
+	case "help", "-h", "--help":
+		usage()
+	default:
+		fmt.Fprintf(os.Stderr, "未知命令 %q\n\n", os.Args[1])
+		usage()
+		os.Exit(2)
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "错误:", err)
+		os.Exit(1)
+	}
+}
+
+func usage() {
+	fmt.Print(`nianlun ` + version + ` —— 记录缓慢变化的东西，一天一行，证据留在旁边。
+
+用法:
+  nianlun run     [--root DIR] [--only NAME] [--dry]
+  nianlun report  [--root DIR] [--object NAME] [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--claims] [--out FILE]
+  nianlun claim   [--root DIR] --text "我的判断" [--expect "可观察的预期"] [--due YYYY-MM-DD]
+  nianlun judge   [--root DIR] --index N --verdict right|wrong|unclear [--note "为什么"]
+
+目录约定 (--root 默认当前目录):
+  nianlun.json        要观察的对象清单
+  data/events.jsonl   唯一不可再生的记录
+  data/objects/*/     每次变化的原始快照（证据）
+  journal/YYYY/MM/    人读的日文件（由上面两者渲染，可重建）
+`)
+}
+
+func rootOf(fs *flag.FlagSet) string {
+	r := fs.Lookup("root")
+	if r == nil {
+		return "."
+	}
+	v := strings.TrimSpace(r.Value.String())
+	if v == "" {
+		return "."
+	}
+	abs, err := filepath.Abs(v)
+	if err != nil {
+		return v
+	}
+	return abs
+}
+
+func cmdRun(args []string) error {
+	fs := flag.NewFlagSet("run", flag.ContinueOnError)
+	root := fs.String("root", ".", "工作根目录")
+	only := fs.String("only", "", "只跑某个对象")
+	dry := fs.Bool("dry", false, "只抓取比对，不写任何记录")
+	cfgPath := fs.String("config", "", "配置路径（默认 <root>/nianlun.json）")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	r := *root
+	if *cfgPath == "" {
+		*cfgPath = filepath.Join(r, "nianlun.json")
+	}
+	cfg, err := config.Load(*cfgPath)
+	if err != nil {
+		return err
+	}
+	p := store.Paths{Root: r}
+	shell := cfg.ShellArgs()
+	now := time.Now()
+
+	changed, same, skipped := 0, 0, 0
+	for _, o := range cfg.Objects {
+		if *only != "" && o.Name != *only {
+			continue
+		}
+		ctx := context.Background()
+		res, runErr := runner.Run(ctx, shell, o.Cmd, time.Duration(o.TimeoutSec)*time.Second, r)
+		if runErr != nil {
+			fmt.Printf("! %-22s 未采集：%v\n", o.Name, runErr)
+			skipped++
+			continue
+		}
+		if o.RequiredOK != nil && *o.RequiredOK && res.ExitCode != 0 {
+			msg := strings.TrimSpace(res.Stderr)
+			if len(msg) > 160 {
+				msg = msg[:160] + "..."
+			}
+			fmt.Printf("! %-22s 退出码 %d，未记录：%s\n", o.Name, res.ExitCode, msg)
+			skipped++
+			continue
+		}
+		snap := store.Normalise(res.Stdout)
+		if snap == "" {
+			fmt.Printf("! %-22s 输出为空，未记录（空不等于稳定）\n", o.Name)
+			skipped++
+			continue
+		}
+		h := store.Hash(snap)
+		prev := p.LastHash(o.Name)
+		if prev == h {
+			fmt.Printf("= %-22s 无变化（%d 行）\n", o.Name, strings.Count(snap, "\n")+1)
+			same++
+			continue
+		}
+		if *dry {
+			fmt.Printf("~ %-22s 将记录变化（%d 行）\n", o.Name, strings.Count(snap, "\n")+1)
+			changed++
+			continue
+		}
+
+		kind := "change"
+		oneLine := ""
+		if prev == "" {
+			kind = "first"
+			oneLine = fmt.Sprintf("首次观察，%d 行", strings.Count(snap, "\n")+1)
+		} else {
+			prevText, _ := p.ReadSnapshot(lastSnapshot(p, o.Name))
+			d := diff.Lines(store.Normalise(prevText), snap)
+			oneLine = d.Summarise()
+			if d.Sample != "" {
+				oneLine += "｜" + d.Sample
+			}
+		}
+		rel, err := p.WriteSnapshot(o.Name, now, snap)
+		if err != nil {
+			return fmt.Errorf("写快照 %s: %w", o.Name, err)
+		}
+		ev := store.Event{
+			At:       now.Format(time.RFC3339),
+			Object:   o.Name,
+			Kind:     kind,
+			Hash:     h,
+			PrevHash: prev,
+			OneLine:  oneLine,
+			Snapshot: rel,
+			Bytes:    len(snap),
+		}
+		if err := p.AppendEvent(ev); err != nil {
+			return fmt.Errorf("写事件 %s: %w", o.Name, err)
+		}
+		if err := p.SaveHash(o.Name, h); err != nil {
+			return fmt.Errorf("写哈希 %s: %w", o.Name, err)
+		}
+		day := p.JournalDay(now)
+		if err := journal.Ensure(day, now); err != nil {
+			return err
+		}
+		if kind == "first" && o.Note != "" {
+			_ = journal.Header(day, o.Name, o.Note, now)
+		}
+		_ = journal.Append(day, journal.SecSaw,
+			fmt.Sprintf("- `%s` %s（证据 `data/%s`）", o.Name, oneLine, rel))
+		fmt.Printf("+ %-22s %s\n", o.Name, oneLine)
+		changed++
+	}
+	fmt.Printf("\n变化 %d · 无变化 %d · 跳过 %d\n", changed, same, skipped)
+	return nil
+}
+
+// lastSnapshot finds the most recent snapshot file for an object.
+func lastSnapshot(p store.Paths, name string) string {
+	entries, err := os.ReadDir(p.SnapDir(name))
+	if err != nil {
+		return ""
+	}
+	var names []string
+	for _, e := range entries {
+		if !e.IsDir() && strings.HasSuffix(e.Name(), ".txt") {
+			names = append(names, e.Name())
+		}
+	}
+	if len(names) == 0 {
+		return ""
+	}
+	sort.Strings(names)
+	return filepath.ToSlash(filepath.Join("objects", name, "snapshots", names[len(names)-1]))
+}
+
+func cmdReport(args []string) error {
+	fs := flag.NewFlagSet("report", flag.ContinueOnError)
+	root := fs.String("root", ".", "工作根目录")
+	object := fs.String("object", "", "只看某个对象")
+	since := fs.String("since", "", "起始日 YYYY-MM-DD")
+	until := fs.String("until", "", "结束日 YYYY-MM-DD")
+	full := fs.Bool("claims", false, "同时输出判断台账")
+	out := fs.String("out", "", "写到文件而不是标准输出")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	r := *root
+	p := store.Paths{Root: r}
+	f := report.Filter{Object: *object, Since: *since, Until: *until}
+
+	events, err := p.Events()
+	if err != nil {
+		return err
+	}
+	var b strings.Builder
+	b.WriteString("# 年轮 · 变更记录\n\n")
+	b.WriteString(report.Events(events, f))
+	if *full {
+		claims, err := p.Claims()
+		if err != nil {
+			return err
+		}
+		b.WriteString("\n## 判断台账（错误博物馆）\n\n")
+		b.WriteString(report.Claims(claims, report.Filter{Since: *since, Until: *until}))
+	}
+	text := b.String()
+	if *out != "" {
+		if err := os.MkdirAll(filepath.Dir(*out), 0o755); err != nil && filepath.Dir(*out) != "." {
+			return err
+		}
+		return os.WriteFile(*out, []byte(text), 0o644)
+	}
+	fmt.Print(text)
+	return nil
+}
+
+// cmdRender rebuilds day files from events.jsonl. This is the proof that the
+// markdown is a view and the log is the truth: delete journal/, run this, and
+// the "看到什么" sections come back byte-identical in shape.
+func cmdRender(args []string) error {
+	fs := flag.NewFlagSet("render", flag.ContinueOnError)
+	root := fs.String("root", ".", "工作根目录")
+	date := fs.String("date", "", "只重建某一天 YYYY-MM-DD（默认全部）")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	p := store.Paths{Root: *root}
+	events, err := p.Events()
+	if err != nil {
+		return err
+	}
+	byDay := map[string][]store.Event{}
+	for _, ev := range events {
+		d := ev.At
+		if len(d) > 10 {
+			d = d[:10]
+		}
+		byDay[d] = append(byDay[d], ev)
+	}
+	if *date != "" {
+		if _, ok := byDay[*date]; !ok {
+			return fmt.Errorf("%s 没有任何事件", *date)
+		}
+		only := map[string][]store.Event{*date: byDay[*date]}
+		byDay = only
+	}
+	days := make([]string, 0, len(byDay))
+	for d := range byDay {
+		days = append(days, d)
+	}
+	sort.Strings(days)
+	for _, d := range days {
+		t, err := time.ParseInLocation("2006-01-02", d, time.Local)
+		if err != nil {
+			return err
+		}
+		var saw []string
+		for _, ev := range byDay[d] {
+			mark := "  "
+			if ev.Kind == "first" {
+				mark = "＋"
+			}
+			clock := ""
+			if len(ev.At) >= 16 {
+				clock = ev.At[11:16]
+			}
+			saw = append(saw, fmt.Sprintf("- %s %s `%s` %s", mark, clock, ev.Object, ev.OneLine))
+		}
+		if err := journal.Render(p.JournalDay(t), t, saw); err != nil {
+			return err
+		}
+		fmt.Println("重建", filepath.ToSlash(p.JournalDay(t)))
+	}
+	return nil
+}
+
+func cmdClaim(args []string) error {
+	fs := flag.NewFlagSet("claim", flag.ContinueOnError)
+	root := fs.String("root", ".", "工作根目录")
+	text := fs.String("text", "", "我的判断")
+	expect := fs.String("expect", "", "如果成立，应该能观察到什么")
+	due := fs.String("due", "", "什么时候回来判 YYYY-MM-DD")
+	note := fs.String("note", "", "补充")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if strings.TrimSpace(*text) == "" {
+		return fmt.Errorf("--text 不能为空：一条判断必须写明结论")
+	}
+	now := time.Now()
+	r := *root
+	p := store.Paths{Root: r}
+	c := store.Claim{
+		At:     now.Format(time.RFC3339),
+		Text:   strings.TrimSpace(*text),
+		Expect: strings.TrimSpace(*expect),
+		Due:    strings.TrimSpace(*due),
+		Note:   strings.TrimSpace(*note),
+	}
+	if err := p.AppendClaim(c); err != nil {
+		return err
+	}
+	day := p.JournalDay(now)
+	if err := journal.Ensure(day, now); err != nil {
+		return err
+	}
+	_ = journal.Append(day, journal.SecJudge, "- "+c.Text)
+	if c.Expect != "" {
+		_ = journal.Append(day, journal.SecExpect, "- "+c.Expect+"（截止 "+c.Due+"）")
+	}
+	fmt.Println("已记录判断：", c.Text)
+	return nil
+}
+
+func cmdJudge(args []string) error {
+	fs := flag.NewFlagSet("judge", flag.ContinueOnError)
+	root := fs.String("root", ".", "工作根目录")
+	index := fs.Int("index", 0, "第几条判断（从 1 开始，按时间正序）")
+	verdict := fs.String("verdict", "", "right / wrong / unclear")
+	note := fs.String("note", "", "为什么这么判")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *index <= 0 {
+		return fmt.Errorf("--index 必须 >= 1")
+	}
+	switch *verdict {
+	case "right", "wrong", "unclear":
+	default:
+		return fmt.Errorf("--verdict 只能是 right / wrong / unclear")
+	}
+	p := store.Paths{Root: *root}
+	claims, err := p.Claims()
+	if err != nil {
+		return err
+	}
+	if *index > len(claims) {
+		return fmt.Errorf("只有 %d 条判断", len(claims))
+	}
+	c := &claims[*index-1]
+	c.Verdict = *verdict
+	if *note != "" {
+		if c.Note != "" {
+			c.Note += "；"
+		}
+		c.Note += *note
+	}
+	if err := p.RewriteClaims(claims); err != nil {
+		return err
+	}
+	fmt.Printf("第 %d 条判为 %s： %s\n", *index, *verdict, c.Text)
+	return nil
+}
