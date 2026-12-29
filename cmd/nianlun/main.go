@@ -8,6 +8,8 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"os/exec"
+	"path"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -21,7 +23,7 @@ import (
 	"github.com/qiubin110-sys/nianlun/internal/store"
 )
 
-const version = "0.1.0"
+const version = "0.2.0"
 
 func main() {
 	if len(os.Args) < 2 {
@@ -34,6 +36,8 @@ func main() {
 		err = cmdRun(os.Args[2:])
 	case "report":
 		err = cmdReport(os.Args[2:])
+	case "show":
+		err = cmdShow(os.Args[2:])
 	case "render":
 		err = cmdRender(os.Args[2:])
 	case "claim":
@@ -61,6 +65,7 @@ func usage() {
 用法:
   nianlun run     [--root DIR] [--only NAME] [--dry]
   nianlun report  [--root DIR] [--object NAME] [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--claims] [--out FILE]
+  nianlun show    [--root DIR] [--object NAME] [--index N] [--date YYYY-MM-DD]
   nianlun render  [--root DIR] [--date YYYY-MM-DD]
   nianlun claim   [--root DIR] --text "我的判断" [--expect "可观察的预期"] [--due YYYY-MM-DD]
   nianlun judge   [--root DIR] --index N --verdict right|wrong|unclear [--note "为什么"]
@@ -107,6 +112,11 @@ func cmdRun(args []string) error {
 		return err
 	}
 	p := store.Paths{Root: r}
+	release, err := p.Lock()
+	if err != nil {
+		return err
+	}
+	defer release()
 	shell := cfg.ShellArgs()
 	now := time.Now()
 
@@ -247,7 +257,7 @@ func cmdReport(args []string) error {
 			return err
 		}
 		b.WriteString("\n## 判断台账（错误博物馆）\n\n")
-		b.WriteString(report.Claims(claims, report.Filter{Since: *since, Until: *until}))
+		b.WriteString(report.Claims(claims, report.Filter{Since: *since, Until: *until}, time.Now().Format("2006-01-02")))
 	}
 	text := b.String()
 	if *out != "" {
@@ -258,6 +268,115 @@ func cmdReport(args []string) error {
 	}
 	fmt.Print(text)
 	return nil
+}
+
+// cmdShow prints the evidence behind one event: the snapshot itself, and — when
+// there is one — the diff against the snapshot before it. An archive nobody can
+// read is not evidence, it is a pile.
+func cmdShow(args []string) error {
+	fs := flag.NewFlagSet("show", flag.ContinueOnError)
+	root := fs.String("root", ".", "工作根目录")
+	object := fs.String("object", "", "只看某个对象")
+	index := fs.Int("index", 0, "第几条匹配事件（从 1 开始，默认最近一条）")
+	date := fs.String("date", "", "只看某天 YYYY-MM-DD")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	p := store.Paths{Root: *root}
+	events, err := p.Events()
+	if err != nil {
+		return err
+	}
+	var picked []store.Event
+	for _, ev := range events {
+		if *object != "" && ev.Object != *object {
+			continue
+		}
+		if *date != "" && !strings.HasPrefix(ev.At, *date) {
+			continue
+		}
+		picked = append(picked, ev)
+	}
+	if len(picked) == 0 {
+		return fmt.Errorf("没有匹配的事件")
+	}
+	i := len(picked)
+	if *index > 0 {
+		if *index > len(picked) {
+			return fmt.Errorf("只有 %d 条匹配事件", len(picked))
+		}
+		i = *index
+	}
+	ev := picked[i-1]
+	fmt.Printf("%s  `%s`  %s\n", ev.At, ev.Object, ev.OneLine)
+
+	cur := filepath.Join(p.DataDir(), filepath.FromSlash(ev.Snapshot))
+	prevRel := prevSnapshot(p, ev)
+	if prevRel == "" {
+		b, err := os.ReadFile(cur)
+		if err != nil {
+			return err
+		}
+		lines := strings.Split(strings.TrimRight(string(b), "\n"), "\n")
+		if len(lines) > 40 {
+			lines = append(lines[:40], fmt.Sprintf("…（共 %d 行，完整内容见 data/%s）", len(lines), ev.Snapshot))
+		}
+		fmt.Printf("\n首次观察，没有上一份可比。当时看到的是：\n\n%s\n", strings.Join(lines, "\n"))
+		return nil
+	}
+	fmt.Printf("上一份  data/%s\n本次    data/%s\n\n", prevRel, ev.Snapshot)
+	return gitDiff(p.DataDir(), prevRel, ev.Snapshot)
+}
+
+// prevSnapshot finds the snapshot taken just before this event, for the same
+// object. Snapshot names are timestamps, so ordering by name is ordering by
+// time — no index needed. The current snapshot is excluded explicitly: it is
+// never its own predecessor, and on Windows path separators differ from the
+// slashes used in recorded paths, which is exactly how that mistake happens.
+func prevSnapshot(p store.Paths, ev store.Event) string {
+	base := filepath.Base(filepath.FromSlash(ev.Snapshot))
+	entries, err := os.ReadDir(p.SnapDir(ev.Object))
+	if err != nil {
+		return ""
+	}
+	prev := ""
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".txt") {
+			continue
+		}
+		if e.Name() == base {
+			continue
+		}
+		if e.Name() < base && e.Name() > prev {
+			prev = e.Name()
+		}
+	}
+	if prev == "" {
+		return ""
+	}
+	return path.Join("objects", ev.Object, "snapshots", prev)
+}
+
+// gitDiff shells out to git for the actual patch: both sides are always kept on
+// disk, so git is already the correct tool. Implementing a real diff here would
+// be a week of subtle bugs for something git does better. It runs inside the
+// data directory with data-relative paths, so the patch header stays readable.
+// If git is missing, say so honestly instead of pretending there is nothing to see.
+func gitDiff(dataDir, relA, relB string) error {
+	cmd := exec.Command("git", "-c", "core.quotepath=false", "-c", "core.autocrlf=false",
+		"--no-pager", "diff", "--no-index", "--no-prefix", "--unified=3", "--",
+		filepath.FromSlash(relA), filepath.FromSlash(relB))
+	cmd.Dir = dataDir
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+	err := cmd.Run()
+	if err == nil {
+		return nil
+	}
+	if ee, ok := err.(*exec.ExitError); ok && ee.ExitCode() == 1 {
+		return nil // git uses exit 1 to mean "differences found"
+	}
+	return fmt.Errorf("没能调用 git diff（%v）；两份快照都在 data/objects/ 下，可以直接打开对比", err)
 }
 
 // cmdRender rebuilds day files from events.jsonl. This is the proof that the
