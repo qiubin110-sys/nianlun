@@ -91,6 +91,12 @@ func daysLate(due, today string) int {
 // Heartbeat reports whether the machine has actually been running. Silence in
 // the event log is ambiguous — "nothing changed" and "nobody ran it" look
 // identical from the outside — and this line is what removes the ambiguity.
+//
+// Once the trigger fires more than once a day, the old "N runs in 7 days"
+// figure stops meaning anything: 48 beats a day turns it into a three-digit
+// blur where a missed hour is invisible. So the line reports three separate
+// things instead — how many times today, how many distinct days this week, and
+// when the last beat landed.
 func Heartbeat(runs []store.RunRecord, today string) string {
 	if len(runs) == 0 {
 		return "心跳：还没有任何一次运行记录——这份台账目前只证明它被创建过。\n"
@@ -104,23 +110,33 @@ func Heartbeat(runs []store.RunRecord, today string) string {
 	if len(clock) >= 16 {
 		clock = clock[11:16]
 	}
-	recent := 0
+
+	todayRuns := 0
+	days := make(map[string]struct{}, len(runs))
 	for _, r := range runs {
 		d := r.At
 		if len(d) > 10 {
 			d = d[:10]
 		}
-		if daysLate(d, today) < 7 {
-			recent++
+		days[d] = struct{}{}
+		if d == today {
+			todayRuns++
 		}
 	}
+	cover := 0
+	for d := range days {
+		if daysLate(d, today) < 7 {
+			cover++
+		}
+	}
+
 	switch late := daysLate(day, today); late {
 	case 0:
-		return fmt.Sprintf("心跳：今天跑过（最近一次 %s）· 近 7 天 %d 次 · 用时 %d ms\n", clock, recent, last.Millis)
+		return fmt.Sprintf("心跳：今天跑过 %d 次（最近一次 %s）· 近 7 天覆盖 %d 天 · 用时 %d ms\n", todayRuns, clock, cover, last.Millis)
 	case 1:
-		return fmt.Sprintf("心跳：**今天还没跑**，最近一次在昨天 %s · 近 7 天 %d 次\n", clock, recent)
+		return fmt.Sprintf("心跳：**今天还没跑**，最近一次在昨天 %s · 近 7 天覆盖 %d 天\n", clock, cover)
 	default:
-		return fmt.Sprintf("心跳：**今天还没跑**，最近一次在 %d 天前（%s %s）· 近 7 天 %d 次\n", late, day, clock, recent)
+		return fmt.Sprintf("心跳：**今天还没跑**，最近一次在 %d 天前（%s %s）· 近 7 天覆盖 %d 天\n", late, day, clock, cover)
 	}
 }
 
@@ -167,6 +183,8 @@ func Claims(claims []store.Claim, f Filter, today string) string {
 			if c.Expect != "" {
 				fmt.Fprintf(&b, "  预期：%s\n", c.Expect)
 			}
+			// A reminder without the action next to it only manufactures guilt.
+			fmt.Fprintf(&b, "  → 现在就能判：`nianlun judge --index %d --verdict right|wrong|unclear`\n", i+1)
 		}
 	}
 
