@@ -4,9 +4,10 @@
 /dist/
 
 # 本地记录永远不要进这个仓库（引擎只放代码，记录放私有仓库）
-nianlun.json
-data/
-journal/
+# 注意：一律写前导斜杠。不带斜杠的 journal/ 会连带吃掉 internal/journal。
+/nianlun.json
+/data/
+/journal/
 
 # 编辑器
 .vscode/
