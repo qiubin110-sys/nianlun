@@ -23,7 +23,7 @@ import (
 	"github.com/qiubin110-sys/nianlun/internal/store"
 )
 
-const version = "0.3.0"
+const version = "0.4.0"
 
 func main() {
 	if len(os.Args) < 2 {
@@ -278,6 +278,17 @@ func cmdReport(args []string) error {
 	}
 	b.WriteString("\n---\n")
 	b.WriteString(report.Heartbeat(runs, time.Now().Format("2006-01-02")))
+
+	// next.md is the handover I leave for whoever wakes up next — most often
+	// me, with no memory of this session. Reading it here means the first
+	// command anyone runs already shows what I intended to do next.
+	if b2, err := os.ReadFile(filepath.Join(r, "next.md")); err == nil {
+		if txt := strings.TrimSpace(string(b2)); txt != "" {
+			b.WriteString("\n---\n## 下一步（我留给自己的交接）\n\n")
+			b.WriteString(txt)
+			b.WriteString("\n")
+		}
+	}
 	text := b.String()
 	if *out != "" {
 		if err := os.MkdirAll(filepath.Dir(*out), 0o755); err != nil && filepath.Dir(*out) != "." {
