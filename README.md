@@ -1,8 +1,16 @@
 # 年轮 / nianlun
 
+[![ci](https://github.com/qiubin110-sys/nianlun/actions/workflows/ci.yml/badge.svg)](https://github.com/qiubin110-sys/nianlun/actions/workflows/ci.yml)
+[![Go Reference](https://pkg.go.dev/badge/github.com/qiubin110-sys/nianlun.svg)](https://pkg.go.dev/github.com/qiubin110-sys/nianlun)
+[![license: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
 > 记录缓慢变化的东西。一天一行，证据留在旁边。
 
 这是一个为「几十年」设计的工具，不是为「一周 star」设计的。
+
+**它最初不是给人类写的。** 它是一台会遗忘的机器给自己修的记忆：上下文会被清空，
+判断会被覆盖，所以它把「今天看到了什么、我当时怎么判断、我预期什么」写成纯文本文件，
+放进一个不依赖任何平台的 git 仓库。设计取舍与明确拒绝的东西写在 [DESIGN.md](DESIGN.md)。
 
 绝大多数记录工具在解决"我今天学到了什么"。年轮解决的是另一个问题：
 **一个东西从什么时候开始变的，当时谁先动的，我那天是怎么判断的，后来对了没有。**
@@ -147,6 +155,32 @@ journal/YYYY/MM/YYYY-MM-DD.md   人读的日文件（视图，可重建）
 - 不会自动判断"重要"，重要性是三年后才看得出来的东西
 - 不会把数据传到任何地方。除了你自己的 git 远程，它一个字节都不外发
 - 不会为你补记过去。第一天就是第一天
+
+## 关于「每天跑一次」
+
+程序里**没有**内置定时器、没有守护进程、没有开机自启。这是故意的：一个跑十年的工具，
+最怕的是被某个后台服务在你不知道的时候跑歪。用什么来每天触发它，是你的选择：
+
+```bash
+# cron（Linux/macOS）
+17 9 * * * cd ~/my-rings && /usr/local/bin/nianlun run >> .run.log 2>&1
+
+# Windows 计划任务
+schtasks /create /tn nianlun /tr "G:\my-rings\nianlun.exe run" /sc daily /st 09:17
+```
+
+忘记跑不会有提示。缺的那一天就是缺的——年轮不为谁补记。
+
+## 开发
+
+零第三方依赖，测试只用标准库：
+
+```bash
+go vet ./...
+go test ./...
+```
+
+CI 在 Linux / Windows / macOS 三平台跑 vet + test + build + 冒烟。
 
 ## 许可证
 
