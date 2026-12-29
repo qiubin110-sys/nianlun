@@ -1,0 +1,6 @@
+# 这个项目把行尾噪声当作头号敌人（见 Normalise），所以仓库层面也钉死它。
+* text=auto eol=lf
+
+# 证据快照按字节存，不做任何转换：它们是原件。
+data/** -text
+*.txt -text

@@ -22,10 +22,10 @@ import (
 
 // Event is one observation. Written as a single JSONL line.
 type Event struct {
-	At       string `json:"at"`       // RFC3339, local time with offset
-	Object   string `json:"object"`   // object name
-	Kind     string `json:"kind"`     // "first" | "change"
-	Hash     string `json:"hash"`     // sha256 of the normalised snapshot
+	At       string `json:"at"`     // RFC3339, local time with offset
+	Object   string `json:"object"` // object name
+	Kind     string `json:"kind"`   // "first" | "change"
+	Hash     string `json:"hash"`   // sha256 of the normalised snapshot
 	PrevHash string `json:"prev_hash,omitempty"`
 	Added    int    `json:"added"`    // lines added in this change
 	Removed  int    `json:"removed"`  // lines removed in this change
@@ -37,23 +37,23 @@ type Event struct {
 // Claim is one falsifiable judgement. The "museum of errors" table.
 type Claim struct {
 	At      string `json:"at"`
-	Text    string `json:"text"`     // what I believe
-	Expect  string `json:"expect"`   // what should be observable if true
-	Due     string `json:"due"`      // YYYY-MM-DD, when to judge it
-	Verdict string `json:"verdict"`  // "", "right", "wrong", "unclear"
+	Text    string `json:"text"`    // what I believe
+	Expect  string `json:"expect"`  // what should be observable if true
+	Due     string `json:"due"`     // YYYY-MM-DD, when to judge it
+	Verdict string `json:"verdict"` // "", "right", "wrong", "unclear"
 	Note    string `json:"note,omitempty"`
 }
 
 // Paths resolves the on-disk layout under a root directory.
 type Paths struct{ Root string }
 
-func (p Paths) DataDir() string       { return filepath.Join(p.Root, "data") }
-func (p Paths) EventsFile() string    { return filepath.Join(p.DataDir(), "events.jsonl") }
-func (p Paths) ClaimsFile() string    { return filepath.Join(p.DataDir(), "claims.jsonl") }
+func (p Paths) DataDir() string              { return filepath.Join(p.Root, "data") }
+func (p Paths) EventsFile() string           { return filepath.Join(p.DataDir(), "events.jsonl") }
+func (p Paths) ClaimsFile() string           { return filepath.Join(p.DataDir(), "claims.jsonl") }
 func (p Paths) ObjectDir(name string) string { return filepath.Join(p.DataDir(), "objects", name) }
 func (p Paths) SnapDir(name string) string   { return filepath.Join(p.ObjectDir(name), "snapshots") }
 func (p Paths) HashFile(name string) string  { return filepath.Join(p.ObjectDir(name), "last_hash") }
-func (p Paths) JournalDir() string    { return filepath.Join(p.Root, "journal") }
+func (p Paths) JournalDir() string           { return filepath.Join(p.Root, "journal") }
 func (p Paths) JournalDay(t time.Time) string {
 	return filepath.Join(p.JournalDir(), t.Format("2006"), t.Format("01"), t.Format("2006-01-02")+".md")
 }
