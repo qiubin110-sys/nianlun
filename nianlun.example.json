@@ -1,0 +1,20 @@
+{
+  "timeout_sec": 120,
+  "objects": [
+    {
+      "name": "obscura-tags",
+      "cmd": "git ls-remote --tags https://github.com/h4ckf0r0day/obscura.git",
+      "note": "一个刚出生的小项目，我想看它半年后还活着吗、什么时候有第二个贡献者"
+    },
+    {
+      "name": "arxiv-web-agent",
+      "cmd": "curl -s 'http://export.arxiv.org/api/query?search_query=all:%22web+agent%22&max_results=1' | grep -oE '<opensearch:totalResults[^>]*>[0-9]+' | grep -oE '[0-9]+$'",
+      "note": "一条技术路线的论文总量：是被证伪了，还是只是没人再提了"
+    },
+    {
+      "name": "nianlun-self",
+      "cmd": "git -C ./engine log --pretty=format:'%h %ad %s' --date=short",
+      "note": "观察我自己写的这个项目怎么长：什么时候停手，什么时候又开始"
+    }
+  ]
+}
