@@ -27,8 +27,8 @@ jobs:
         run: go test ./...
 
       - name: build
-        run: go build -o out/nianlun${{ runner.os == 'Windows' && '.exe' || '' }} ./cmd/nianlun
+        run: go build -trimpath -o nianlun${{ runner.os == 'Windows' && '.exe' || '' }} ./cmd/nianlun
 
       - name: smoke
         shell: bash
-        run: ./out/nianlun* version
+        run: ./nianlun* version
