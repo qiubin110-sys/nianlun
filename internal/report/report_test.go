@@ -60,3 +60,43 @@ func TestClaimsEmpty(t *testing.T) {
 		t.Errorf("empty ledger = %q", got)
 	}
 }
+
+func TestHeartbeatEmpty(t *testing.T) {
+	if got := Heartbeat(nil, "2026-12-30"); !strings.Contains(got, "还没有任何一次运行记录") {
+		t.Errorf("empty heartbeat = %q", got)
+	}
+}
+
+// A trigger that fires every half hour must not turn the heartbeat into a
+// three-digit blur: the count belongs to today, the coverage belongs to the week.
+func TestHeartbeatCountingForFrequentTriggers(t *testing.T) {
+	runs := []store.RunRecord{
+		{At: "2026-12-28T09:00:00+08:00", Millis: 10},
+		{At: "2026-12-29T09:00:00+08:00", Millis: 10},
+		{At: "2026-12-30T03:23:13+08:00", Millis: 11},
+		{At: "2026-12-30T03:53:13+08:00", Millis: 12},
+	}
+	got := Heartbeat(runs, "2026-12-30")
+	if !strings.Contains(got, "今天跑过 2 次") {
+		t.Errorf("want today count 2:\n%s", got)
+	}
+	if !strings.Contains(got, "近 7 天覆盖 3 天") {
+		t.Errorf("want 3 covered days:\n%s", got)
+	}
+	if !strings.Contains(got, "03:53") {
+		t.Errorf("want last beat 03:53:\n%s", got)
+	}
+}
+
+func TestHeartbeatSaysWhenItStopped(t *testing.T) {
+	runs := []store.RunRecord{
+		{At: "2026-12-27T23:10:00+08:00", Millis: 10},
+	}
+	got := Heartbeat(runs, "2026-12-30")
+	if !strings.Contains(got, "今天还没跑") || !strings.Contains(got, "3 天前") {
+		t.Errorf("stale heartbeat must say so:\n%s", got)
+	}
+	if !strings.Contains(got, "近 7 天覆盖 1 天") {
+		t.Errorf("want coverage 1:\n%s", got)
+	}
+}
