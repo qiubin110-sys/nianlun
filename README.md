@@ -112,6 +112,7 @@ nianlun judge --index 1 --verdict wrong --note "一年了，还是只有作者�
 |---|---|
 | `nianlun run` | 抓取 → 比对 → 有变化才记录。`--only NAME` 只跑一个，`--dry` 只看不写 |
 | `nianlun report` | 按时间回放；`--object / --since / --until / --claims / --out` |
+| `nianlun render` | 从 `data/events.jsonl` 重建日文件（`--date YYYY-MM-DD` 只重建一天）——这是「视图可重建」的证明 |
 | `nianlun claim` | 记一条可被证伪的判断 |
 | `nianlun judge` | 给第 N 条判断下结论（right / wrong / unclear），旧版本留在 `.prev` |
 
