@@ -122,8 +122,14 @@ func cmdRun(args []string) error {
 	now := time.Now()
 
 	changed, same, skipped := 0, 0, 0
+	onlySet := map[string]bool{}
+	for _, n := range strings.Split(*only, ",") {
+		if n = strings.TrimSpace(n); n != "" {
+			onlySet[n] = true
+		}
+	}
 	for _, o := range cfg.Objects {
-		if *only != "" && o.Name != *only {
+		if len(onlySet) > 0 && !onlySet[o.Name] {
 			continue
 		}
 		ctx := context.Background()
