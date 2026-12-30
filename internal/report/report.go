@@ -224,6 +224,60 @@ func clockOf(at string) string {
 	}
 	return at
 }
+
+// LockRecoveries answers a third kind of absence — one the heartbeat and the
+// object health both read as silence. A stale lock keeps the engine out of its
+// own door: every tick exits zero, writes one more line into a log, and records
+// nothing, so the gap it leaves looks exactly like a machine that was asleep.
+// On 2026-12-30 that cost twelve hours and twenty-five ticks of pretending.
+//
+// Silence here is the normal state — no orphan recovered yet. Only recoveries
+// are printed, for the same reason the object-health section stays quiet when
+// everything is fine.
+func LockRecoveries(recs []store.LockRecovery, window int) string {
+	if len(recs) == 0 {
+		return ""
+	}
+	if window <= 0 {
+		window = 5
+	}
+	if len(recs) > window {
+		recs = recs[len(recs)-window:]
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "### 锁的自我回收（最近 %d 次）\n", len(recs))
+	for _, r := range recs {
+		holder := "持有人没留下 pid"
+		if r.PID > 0 {
+			holder = fmt.Sprintf("pid %d", r.PID)
+		}
+		taken := stampOf(r.TakenAt)
+		fmt.Fprintf(&b, "- %s 收回（%s 起，卡了 %s，%s）—— 这期间每个 tick 都在门外，日志里一行行写着「正在运行」\n",
+			stampOf(r.RecoveredAt), taken, spokenAge(r.AgeSeconds), holder)
+	}
+	return b.String()
+}
+
+// stampOf turns 2026-12-31T03:55:46+08:00 into 12-31 03:55 — inside a ledger of
+// days the year is noise.
+func stampOf(at string) string {
+	if len(at) >= 16 {
+		return at[5:10] + " " + at[11:16]
+	}
+	return at
+}
+
+// spokenAge renders seconds the way a person would say them.
+func spokenAge(sec float64) string {
+	d := time.Duration(sec * float64(time.Second))
+	if d >= time.Hour {
+		return fmt.Sprintf("%d 小时 %d 分钟", int(d.Hours()), int(d.Minutes())%60)
+	}
+	if d >= time.Minute {
+		return fmt.Sprintf("%d 分钟", int(d.Minutes()))
+	}
+	return fmt.Sprintf("%d 秒", int(d.Seconds()))
+}
 // Claims renders the museum of errors. Overdue claims come first and carry the
 // number of days they are late: a ledger whose debt is invisible is decoration.
 func Claims(claims []store.Claim, f Filter, today string) string {

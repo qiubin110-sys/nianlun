@@ -23,7 +23,7 @@ import (
 	"github.com/qiubin110-sys/nianlun/internal/store"
 )
 
-const version = "0.6.0"
+const version = "0.7.0"
 
 func main() {
 	if len(os.Args) < 2 {
@@ -303,6 +303,16 @@ func cmdReport(args []string) error {
 		if h := report.ObjectHealth(runs, names, 20); h != "" {
 			b.WriteString("\n")
 			b.WriteString(h)
+		}
+	}
+
+	// Recovered orphan locks: an engine held out of its own door leaves a gap
+	// that reads exactly like a sleeping machine, so the recovery is printed
+	// where the gap would otherwise be silent.
+	if recs, err := p.Recoveries(); err == nil {
+		if txt := report.LockRecoveries(recs, 5); txt != "" {
+			b.WriteString("\n")
+			b.WriteString(txt)
 		}
 	}
 

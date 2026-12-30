@@ -157,3 +157,29 @@ func TestObjectHealthNeverSucceeded(t *testing.T) {
 		t.Errorf("never-succeeded object must say so:\n%s", got)
 	}
 }
+
+// No recovery yet is the normal state, and it prints nothing — same rule as the
+// object-health board.
+func TestLockRecoveriesSilentWhenNoneHappened(t *testing.T) {
+	if got := LockRecoveries(nil, 5); got != "" {
+		t.Errorf("clean board should print nothing, got %q", got)
+	}
+}
+
+// A recovered lock has to name the holder, when it was taken, and how long the
+// door stood blocked: those three are the whole evidence that the tick was
+// running and recording nothing.
+func TestLockRecoveriesNamesTheDeadHolder(t *testing.T) {
+	recs := []store.LockRecovery{{
+		RecoveredAt: "2026-12-31T03:55:46+08:00",
+		PID:         4776,
+		TakenAt:     "2026-12-30T15:53:18+08:00",
+		AgeSeconds:  43348,
+	}}
+	got := LockRecoveries(recs, 5)
+	for _, want := range []string{"4776", "12-30 15:53", "12 小时 2 分钟"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("receipt should mention %q:\n%s", want, got)
+		}
+	}
+}
