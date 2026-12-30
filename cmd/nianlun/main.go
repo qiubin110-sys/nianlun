@@ -23,7 +23,7 @@ import (
 	"github.com/qiubin110-sys/nianlun/internal/store"
 )
 
-const version = "0.5.0"
+const version = "0.6.0"
 
 func main() {
 	if len(os.Args) < 2 {
@@ -122,6 +122,8 @@ func cmdRun(args []string) error {
 	now := time.Now()
 
 	changed, same, skipped := 0, 0, 0
+	participated := []string{}
+	failed := []string{}
 	onlySet := map[string]bool{}
 	for _, n := range strings.Split(*only, ",") {
 		if n = strings.TrimSpace(n); n != "" {
@@ -132,11 +134,13 @@ func cmdRun(args []string) error {
 		if len(onlySet) > 0 && !onlySet[o.Name] {
 			continue
 		}
+		participated = append(participated, o.Name)
 		ctx := context.Background()
 		res, runErr := runner.Run(ctx, shell, o.Cmd, time.Duration(o.TimeoutSec)*time.Second, r)
 		if runErr != nil {
 			fmt.Printf("! %-22s 未采集：%v\n", o.Name, runErr)
 			skipped++
+			failed = append(failed, o.Name)
 			continue
 		}
 		if o.RequiredOK != nil && *o.RequiredOK && res.ExitCode != 0 {
@@ -146,12 +150,14 @@ func cmdRun(args []string) error {
 			}
 			fmt.Printf("! %-22s 退出码 %d，未记录：%s\n", o.Name, res.ExitCode, msg)
 			skipped++
+			failed = append(failed, o.Name)
 			continue
 		}
 		snap := store.Normalise(res.Stdout)
 		if snap == "" {
 			fmt.Printf("! %-22s 输出为空，未记录（空不等于稳定）\n", o.Name)
 			skipped++
+			failed = append(failed, o.Name)
 			continue
 		}
 		h := store.Hash(snap)
@@ -211,12 +217,14 @@ func cmdRun(args []string) error {
 		// Heartbeat: "ran and saw nothing" and "never ran" produce the same
 		// zero events, so the run itself has to be recorded somewhere.
 		_ = p.AppendRun(store.RunRecord{
-			At:      now.Format(time.RFC3339),
-			Objects: len(cfg.Objects),
-			Changed: changed,
-			Same:    same,
-			Skipped: skipped,
-			Millis:  time.Since(start).Milliseconds(),
+			At:             now.Format(time.RFC3339),
+			Objects:        len(participated),
+			Changed:        changed,
+			Same:           same,
+			Skipped:        skipped,
+			Millis:         time.Since(start).Milliseconds(),
+			ObjectNames:    participated,
+			SkippedObjects: failed,
 		})
 	}
 	if changed > 0 && !*dry {
@@ -284,6 +292,19 @@ func cmdReport(args []string) error {
 	}
 	b.WriteString("\n---\n")
 	b.WriteString(report.Heartbeat(runs, time.Now().Format("2006-01-02")))
+
+	// Per-object health: the heartbeat proves the machine ran, this proves each
+	// collector answered. A config we cannot read simply hides the section.
+	if cfg, err := config.Load(filepath.Join(r, "nianlun.json")); err == nil {
+		names := make([]string, 0, len(cfg.Objects))
+		for _, o := range cfg.Objects {
+			names = append(names, o.Name)
+		}
+		if h := report.ObjectHealth(runs, names, 20); h != "" {
+			b.WriteString("\n")
+			b.WriteString(h)
+		}
+	}
 
 	// next.md is the handover I leave for whoever wakes up next — most often
 	// me, with no memory of this session. Reading it here means the first

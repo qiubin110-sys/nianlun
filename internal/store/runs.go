@@ -22,6 +22,13 @@ type RunRecord struct {
 	Same    int    `json:"same"`
 	Skipped int    `json:"skipped"`
 	Millis  int64  `json:"millis"`
+
+	// Which objects took part in this run, and which of them failed to yield
+	// anything. Without these two lists, an object that has been failing for
+	// days looks exactly like one that keeps reporting "no change" — the same
+	// ambiguity the heartbeat was built to remove, one level down.
+	ObjectNames    []string `json:"object_names,omitempty"`
+	SkippedObjects []string `json:"skipped_objects,omitempty"`
 }
 
 func (p Paths) RunsFile() string { return filepath.Join(p.DataDir(), "runs.jsonl") }

@@ -100,3 +100,60 @@ func TestHeartbeatSaysWhenItStopped(t *testing.T) {
 		t.Errorf("want coverage 1:\n%s", got)
 	}
 }
+
+// A collector that keeps failing and an object that never changes look
+// identical in the event log. The failing one has to be named.
+func TestObjectHealthNamesTheFailingCollector(t *testing.T) {
+	names := []string{"nianlun-self", "go-stable"}
+	runs := []store.RunRecord{
+		{At: "2026-12-30T03:23:00+08:00", ObjectNames: names, SkippedObjects: []string{"go-stable"}},
+		{At: "2026-12-30T03:53:00+08:00", ObjectNames: names, SkippedObjects: []string{"go-stable"}},
+		{At: "2026-12-30T04:23:00+08:00", ObjectNames: names},
+	}
+	got := ObjectHealth(runs, names, 20)
+
+	if !strings.Contains(got, "go-stable") || !strings.Contains(got, "1/3 次成功") {
+		t.Errorf("failing object must be named with its ratio:\n%s", got)
+	}
+	if !strings.Contains(got, "最后成功 04:23") {
+		t.Errorf("must say when it last answered:\n%s", got)
+	}
+	if strings.Contains(got, "nianlun-self") {
+		t.Errorf("healthy object must stay silent:\n%s", got)
+	}
+}
+
+// An all-green board prints nothing: a section that always says "fine" is
+// exactly the one the eye learns to skip.
+func TestObjectHealthSilentWhenEveryObjectAnswers(t *testing.T) {
+	names := []string{"a", "b"}
+	runs := []store.RunRecord{
+		{At: "2026-12-30T03:23:00+08:00", ObjectNames: names},
+	}
+	if got := ObjectHealth(runs, names, 20); got != "" {
+		t.Errorf("clean board should print nothing, got %q", got)
+	}
+}
+
+// Heartbeats from before the object lists existed meant "all took part".
+func TestObjectHealthToleratesOldHeartbeats(t *testing.T) {
+	names := []string{"a"}
+	runs := []store.RunRecord{
+		{At: "2026-12-29T09:00:00+08:00"}, // pre-lists heartbeat, no failures
+	}
+	if got := ObjectHealth(runs, names, 20); got != "" {
+		t.Errorf("old heartbeat should not be read as failure, got %q", got)
+	}
+}
+
+// An object that has never once answered must not be shown as "last success".
+func TestObjectHealthNeverSucceeded(t *testing.T) {
+	names := []string{"go-stable"}
+	runs := []store.RunRecord{
+		{At: "2026-12-30T03:23:00+08:00", ObjectNames: names, SkippedObjects: []string{"go-stable"}},
+	}
+	got := ObjectHealth(runs, names, 20)
+	if !strings.Contains(got, "从未成功") {
+		t.Errorf("never-succeeded object must say so:\n%s", got)
+	}
+}

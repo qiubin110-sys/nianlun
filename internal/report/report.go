@@ -140,6 +140,90 @@ func Heartbeat(runs []store.RunRecord, today string) string {
 	}
 }
 
+// ObjectHealth answers the question the heartbeat cannot: which object stopped
+// answering. A collector that fails and an object that never changes both leave
+// the event log empty, and from the outside those two are indistinguishable —
+// the same ambiguity the heartbeat exists to remove, one level down.
+//
+// Only objects that failed at least once inside the window are listed. A clean
+// board prints nothing, because a section that always says "all fine" gets
+// skipped by the eye exactly when it matters.
+func ObjectHealth(runs []store.RunRecord, names []string, window int) string {
+	if len(runs) == 0 || len(names) == 0 {
+		return ""
+	}
+	if window <= 0 {
+		window = 20
+	}
+
+	type stat struct {
+		took, failed int
+		lastOK       string
+	}
+	stats := make(map[string]*stat, len(names))
+	for _, n := range names {
+		stats[n] = &stat{}
+	}
+
+	for i := len(runs) - 1; i >= 0; i-- {
+		r := runs[i]
+		// Heartbeats written before v0.6.0 carry no object lists; they meant
+		// "every configured object took part, none failed".
+		participants := r.ObjectNames
+		if len(participants) == 0 {
+			participants = names
+		}
+		failed := make(map[string]bool, len(r.SkippedObjects))
+		for _, n := range r.SkippedObjects {
+			failed[n] = true
+		}
+		for _, n := range participants {
+			st, ok := stats[n]
+			if !ok || st.took >= window {
+				continue
+			}
+			st.took++
+			if failed[n] {
+				st.failed++
+			} else if st.lastOK == "" {
+				st.lastOK = clockOf(r.At)
+			}
+		}
+	}
+
+	var bad []string
+	for _, n := range names {
+		st := stats[n]
+		if st.took == 0 || st.failed == 0 {
+			continue
+		}
+		last := st.lastOK
+		if last == "" {
+			last = "从未成功"
+		} else {
+			last = "最后成功 " + last
+		}
+		bad = append(bad, fmt.Sprintf("- ⚠ %s  %d/%d 次成功（%s）—— 它报「无变化」时不代表稳定\n", n, st.took-st.failed, st.took, last))
+	}
+	if len(bad) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "### 对象健康（近 %d 次参与）\n", window)
+	for _, line := range bad {
+		b.WriteString(line)
+	}
+	return b.String()
+}
+
+// clockOf pulls HH:MM out of an RFC3339 timestamp, keeping the rest verbatim
+// when the string is not what we expect.
+func clockOf(at string) string {
+	if len(at) >= 16 {
+		return at[11:16]
+	}
+	return at
+}
 // Claims renders the museum of errors. Overdue claims come first and carry the
 // number of days they are late: a ledger whose debt is invisible is decoration.
 func Claims(claims []store.Claim, f Filter, today string) string {
